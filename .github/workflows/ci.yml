@@ -173,6 +173,11 @@ jobs:
         env:
           ASAN_OPTIONS: detect_leaks=0
         run: python3 test/control_session_test.py ./bin/snapserver
+      - name: Activity log integration (ASan)
+        if: matrix.sanitizer == 'asan'
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+        run: python3 test/activity_log_test.py ./bin/snapserver
 
 
   linux:
