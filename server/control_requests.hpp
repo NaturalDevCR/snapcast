@@ -409,6 +409,7 @@ public:
 class ServerGetActivityLogRequest : public Request
 {
 public:
+    /// c'tor
     explicit ServerGetActivityLogRequest(const Server& server);
     void execute(const jsonrpcpp::request_ptr& request, AuthInfo& authinfo, const OnResponse& on_response) override;
     Description description() const override;
