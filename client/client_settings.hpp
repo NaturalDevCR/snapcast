@@ -74,6 +74,7 @@ struct ClientSettings
         StreamUri uri;
         /// auth info
         std::optional<Auth> auth;
+        bool verify_server_identity{false};
         /// server certificate
         std::optional<std::filesystem::path> server_certificate;
         /// Certificate file

@@ -23,6 +23,8 @@
 #include "common/json.hpp"
 #include "message.hpp"
 
+#include <stdexcept>
+
 
 using json = nlohmann::json;
 
@@ -44,9 +46,14 @@ public:
 
     void read(std::istream& stream) override
     {
-        std::string s;
-        readVal(stream, s);
-        msg = json::parse(s);
+        uint32_t length = 0;
+        readVal(stream, length);
+        if (!stream || size < sizeof(length) || length != size - sizeof(length) || length > max_size)
+            throw std::runtime_error("Invalid JSON message length");
+        std::string payload(length, '\0');
+        if (!stream.read(payload.data(), length))
+            throw std::runtime_error("Incomplete JSON message");
+        msg = json::parse(payload);
     }
 
     uint32_t getSize() const override

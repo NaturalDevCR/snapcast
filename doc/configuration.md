@@ -452,3 +452,110 @@ To use an SSL connection to the server, the client must use the secure websocket
 To enable server authentication, the server CA certificate can be configured with `--server-cert=<filename>`.
 
 If the server is confgured to authenticate the clients (`verify_clients = true` in `snapserver.conf`), you must configure the client certificate and private key with `--cert=<filename>` and `--cert-key=<filename>`.
+
+### Native authorization
+
+Authorization is off by default. Existing clients can keep using the current
+TCP and HTTP listeners until you enable it. Set up a TLS certificate whose
+subject alternative names match the hostname or IP used by the clients.
+
+Run `snapserver auth setup` to create a controller account. The command prompts
+for the username and password, and saves a password verifier in the existing
+configuration file. It leaves the currently configured listeners and authorization
+setting in place.
+
+```shell
+snapserver auth setup -c /etc/snapserver.conf
+snapserver auth setup -c /etc/snapserver.conf --role speaker
+```
+
+Use `--role admin` for an account that can also manage sources and read the
+activity log. Use `--role speaker` for a playback device. The setup command asks
+for the device's Snapcast ID and grants the `Streaming` permission only for that
+ID.
+
+For a LAN without an existing TLS certificate, add `--tls-host` on the first run.
+Supply the DNS name or IP address that Home Assistant and the speakers will use.
+
+```shell
+snapserver auth setup -c /etc/snapserver.conf --tls-host snapcast.local
+```
+
+Snapserver uses OpenSSL to create a self-signed server certificate valid for one
+year, stores a private key, and adds the paths to `[ssl]`. The command prints
+the certificate path. Use that public certificate as the CA file in Snapcast Plus
+and as `--server-cert` in Snapclient. Leave the private key on the server. If the
+configuration already has a certificate or key, omit `--tls-host` to keep it.
+Local certificate replacement requires updating the clients' trusted certificate.
+A reverse proxy with a publicly trusted certificate can handle automatic renewal
+for its external endpoint.
+
+After creating the accounts and configuring TLS, update the listener settings
+and enable authorization. Snapserver refuses to start with authorization enabled
+while a plaintext control or playback listener is enabled.
+
+```ini
+[ssl]
+# Use the certificate and key paths saved by setup or provided by your CA.
+certificate = /path/to/snapserver.crt
+certificate_key = /path/to/snapserver.key
+
+[http]
+enabled = false
+ssl_enabled = true
+ssl_port = 1788
+
+[tcp-control]
+enabled = false
+
+[tcp-streaming]
+enabled = false
+
+[authorization]
+enabled = true
+# Keep the role, user and stream_client entries created by auth setup.
+```
+
+- HTTPS clients send `Authorization: Basic …` on every JSON-RPC POST and use
+  `Content-Type: application/json`. WSS controllers send the same header on
+  the `/jsonrpc` upgrade. RPC methods check role permissions. `Control.Notifications`
+  and `Server.GetStatus` together allow event delivery. The activity log needs
+  its own `Server.GetActivityLog` permission.
+- To enable protected control in Snapcast Plus, reconfigure the integration to
+  use authenticated WebSocket with the HTTPS port and the controller account.
+  For a private CA, provide the PEM file path in Home Assistant. Leave
+  `[ssl] verify_clients` disabled for this listener when using Snapcast Plus,
+  whose WSS client authenticates with the account credentials.
+- For a speaker, create a private file containing one `username:password` line.
+  Match `stream_client` to the device's existing Snapcast ID. For instance IDs
+  greater than `1`, include the `#<instance>` suffix. The example uses a new
+  explicit device ID `living-room`.
+
+  ```shell
+  snapclient --hostID=living-room --auth-file=/path/to/speaker.credentials \
+    --server-cert=/path/to/snapserver.crt wss://snapcast.local:1788
+  ```
+
+  With `--auth-file`, Snapclient verifies the server certificate and identity
+  before sending credentials. Omit `--server-cert` to use system trust. When using optional
+  mutual TLS, also configure an explicit `client_cert` CA on Snapserver and
+  pass the client certificate and key to Snapclient.
+
+Use accounts with only the permissions they need. To revoke an account, remove
+its user and any `stream_client` mapping, then restart Snapserver to close its
+existing sessions.
+
+#### Reverse proxy
+
+A reverse proxy can serve a public TLS certificate and handle both HTTP and
+WebSocket connections. With native authorization enabled, connect the proxy to
+Snapserver via HTTPS, configure the proxy to trust the backend certificate, and
+forward the `Authorization` header. Preserve the external `Host` when proxying
+browser requests so Snapserver can verify the `Origin`. Clients that connect
+through the proxy trust its public certificate. The proxy trusts the local
+Snapserver certificate.
+
+For a web-only deployment, you can instead use the proxy's login and leave
+Snapserver's native authorization disabled. Keep direct HTTP access to Snapserver
+private. Its raw TCP control and audio listeners are separate from the HTTP
+proxy and need their own network access rules.

@@ -809,8 +809,9 @@ TEST_CASE("Auth")
 {
     ServerSettings::Authorization auth_settings;
     auth_settings.enabled = true;
+    const std::string verifier = "pbkdf2-sha256$000102030405060708090a0b0c0d0e0f$40595f52de533962fe67dfc916702017baa23908e1e26ea122766e9215bcd403";
     {
-        auth_settings.init({"admin:*"}, {"badaix:secret:admin"});
+        auth_settings.init({"admin:*"}, {"badaix:" + verifier + ":admin"});
         REQUIRE(auth_settings.users.size() == 1);
         REQUIRE(auth_settings.roles.size() == 1);
         REQUIRE(auth_settings.users.front().role->role == "admin");
@@ -825,7 +826,7 @@ TEST_CASE("Auth")
     }
 
     {
-        auth_settings.init({"admin:"}, {"badaix:secret:admin"});
+        auth_settings.init({"admin:"}, {"badaix:" + verifier + ":admin"});
         REQUIRE(auth_settings.users.size() == 1);
         REQUIRE(auth_settings.roles.size() == 1);
         REQUIRE(auth_settings.users.front().role->role == "admin");
@@ -839,7 +840,7 @@ TEST_CASE("Auth")
     }
 
     {
-        auth_settings.init({}, {"badaix:secret:"});
+        auth_settings.init({}, {"badaix:" + verifier + ":"});
         REQUIRE(auth_settings.users.size() == 1);
         REQUIRE(auth_settings.roles.empty());
         REQUIRE(auth_settings.users.front().role->permissions.empty());
@@ -852,7 +853,7 @@ TEST_CASE("Auth")
     }
 
     {
-        auth_settings.init({"admin:xxx,stream"}, {"badaix:secret:admin"});
+        auth_settings.init({"admin:xxx,stream"}, {"badaix:" + verifier + ":admin"});
         REQUIRE(auth_settings.users.size() == 1);
         REQUIRE(auth_settings.roles.size() == 1);
         REQUIRE(auth_settings.users.front().role->permissions.size() == 2);
@@ -878,7 +879,7 @@ TEST_CASE("Auth")
     }
 
     {
-        auth_settings.init({"admin:Client.*,Group.*,-Group.Set*"}, {"badaix:secret:admin"});
+        auth_settings.init({"admin:Client.*,Group.*,-Group.Set*"}, {"badaix:" + verifier + ":admin"});
         REQUIRE(auth_settings.users.size() == 1);
         REQUIRE(auth_settings.roles.size() == 1);
         REQUIRE(auth_settings.users.front().role->permissions.size() == 3);

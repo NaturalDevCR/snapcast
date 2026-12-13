@@ -78,6 +78,11 @@ public:
 
     /// Sends a message to the client (asynchronous)
     virtual void sendAsync(const std::string& message) = 0;
+    /// Send an unsolicited control notification.
+    virtual void sendNotification(const std::string& message)
+    {
+        sendAsync(message);
+    }
 
     /// @return the address observed on the control socket
     const std::string& peerIp() const

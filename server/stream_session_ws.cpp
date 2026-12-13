@@ -65,11 +65,13 @@ void StreamSessionWebsocket::start()
     if (is_ssl_)
     {
         ssl_ws_->binary(true);
+        ssl_ws_->read_message_max(base_msg_size_ + msg::max_size);
     }
     else
 #endif
     {
         tcp_ws_->binary(true);
+        tcp_ws_->read_message_max(base_msg_size_ + msg::max_size);
     }
     do_read_ws();
 }
@@ -195,8 +197,24 @@ void StreamSessionWebsocket::on_read_ws(beast::error_code ec, std::size_t bytes_
         return;
     }
 
+    if (bytes_transferred < base_msg_size_)
+    {
+        LOG(DEBUG, LOG_TAG) << "Incomplete streaming message header\n";
+        stop();
+        messageReceiver_->onDisconnect(this);
+        return;
+    }
+
     auto* data = static_cast<char*>(buffer_.data().data());
     baseMessage_.deserialize(data);
+    if (baseMessage_.type > message_type::kLast || baseMessage_.size != bytes_transferred - base_msg_size_)
+    {
+        LOG(DEBUG, LOG_TAG) << "Invalid streaming message header\n";
+        stop();
+        messageReceiver_->onDisconnect(this);
+        return;
+    }
+
     LOG(DEBUG, LOG_TAG) << "getNextMessage: " << baseMessage_.type << ", size: " << baseMessage_.size << ", id: " << baseMessage_.id
                         << ", refers: " << baseMessage_.refersTo << "\n";
 

@@ -52,6 +52,7 @@
 // standard headers
 #include <algorithm>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <vector>
 #ifndef WINDOWS
@@ -185,6 +186,8 @@ int main(int argc, char** argv)
         op.add<Value<string>>("", "key-password", "Key password (for encrypted private key)", settings.server.key_password, &settings.server.key_password);
         auto server_cert_opt =
             op.add<Implicit<std::filesystem::path>>("", "server-cert", "Verify server with CA certificate (PEM format)", "default certificates");
+
+        auto auth_file_opt = op.add<Value<std::filesystem::path>>("", "auth-file", "WSS credentials file containing one username:password line", "");
 
 // PCM device specific
 #if defined(HAS_ALSA) || defined(HAS_PULSE) || defined(HAS_WASAPI) || defined(HAS_PIPEWIRE)
@@ -401,6 +404,24 @@ int main(int argc, char** argv)
                 auth.param = base64_encode(settings.server.uri.user + ":" + settings.server.uri.password);
                 settings.server.auth = auth;
             }
+        }
+
+        if (auth_file_opt->is_set())
+        {
+            if (settings.server.uri.scheme != "wss" || settings.server.auth.has_value())
+                throw SnapException("--auth-file requires a wss:// URI without embedded credentials");
+            std::ifstream file(auth_file_opt->value());
+            std::string credentials;
+            std::getline(file, credentials);
+            if (!credentials.empty() && credentials.back() == '\r')
+                credentials.pop_back();
+            const auto separator = credentials.find(':');
+            if (file.fail() || file.peek() != std::char_traits<char>::eof() || separator == std::string::npos || separator == 0 ||
+                separator + 1 == credentials.size() || credentials.size() > 1536)
+                throw SnapException("--auth-file must contain exactly one username:password line");
+            settings.server.auth = ClientSettings::Server::Auth{"Basic", base64_encode(credentials)};
+            settings.server.verify_server_identity = true;
+            settings.server.server_certificate = "";
         }
 
         if (server_cert_opt->is_set())

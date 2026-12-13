@@ -186,6 +186,8 @@ void Server::onResync(const PcmStream* pcmStream, double ms)
 void Server::onDisconnect(StreamSession* streamSession)
 {
     // notify controllers if not yet done
+    if (settings_.auth.enabled && !streamSession->pcmStream())
+        return;
     ClientInfoPtr clientInfo = Config::instance().getClientInfo(streamSession->clientId);
     if (!clientInfo || !clientInfo->connected)
         return;
@@ -268,14 +270,13 @@ void Server::processRequest(const jsonrpcpp::request_ptr& request, ControlSessio
         }
         catch (const jsonrpcpp::RequestException& e)
         {
-            LOG(ERROR, LOG_TAG) << "Server::onMessageReceived JsonRequestException: " << e.to_json().dump() << ", message: " << request->to_json().dump()
-                                << "\n";
+            LOG(ERROR, LOG_TAG) << "JSON-RPC request unsuccessful: " << request->method() << "\n";
             auto response = std::make_shared<jsonrpcpp::RequestException>(e);
             on_response(std::move(response), nullptr);
         }
         catch (const exception& e)
         {
-            LOG(ERROR, LOG_TAG) << "Server::onMessageReceived exception: " << e.what() << ", message: " << request->to_json().dump() << "\n";
+            LOG(ERROR, LOG_TAG) << "JSON-RPC request failed: " << request->method() << "\n";
             auto response = std::make_shared<jsonrpcpp::InternalErrorException>(e.what(), request->id());
             on_response(std::move(response), nullptr);
         }
@@ -339,6 +340,7 @@ void Server::onMessageReceived(std::shared_ptr<ControlSession> controlSession, c
             }
             return response_handler("");
         });
+        return;
     }
     else if (entity->is_batch())
     {
@@ -386,6 +388,39 @@ void Server::onMessageReceived(const std::shared_ptr<StreamSession>& streamSessi
                         << ", refers: " << baseMessage.refersTo << ", sent: " << baseMessage.sent.sec << "," << baseMessage.sent.usec
                         << ", recv: " << baseMessage.received.sec << "," << baseMessage.received.usec << "\n";
 
+    const bool is_hello = baseMessage.type == message_type::kHello;
+    if (settings_.auth.enabled)
+    {
+        const bool has_hello = !streamSession->clientId.empty();
+        if (streamSession->helloRejected || (is_hello ? has_hello : !has_hello))
+            return;
+    }
+
+    // The read loop is serial per connection. Verify credentials before taking the shared configuration lock.
+    std::optional<msg::Hello> hello;
+    if (is_hello)
+    {
+        hello.emplace();
+        hello->deserialize(baseMessage, buffer);
+        if (settings_.auth.enabled)
+        {
+            const auto auth = hello->getAuth();
+            std::shared_ptr<msg::Error> error_msg;
+            if (!auth || streamSession->authinfo.authenticate(auth->scheme, auth->param))
+                error_msg = make_shared<msg::Error>(401, "Unauthorized", "Valid streaming credentials required");
+            else if (!streamSession->authinfo.canStream(hello->getUniqueId()))
+                error_msg = make_shared<msg::Error>(403, "Forbidden", "Streaming permission required for this client ID");
+
+            if (error_msg)
+            {
+                streamSession->helloRejected = true;
+                error_msg->refersTo = hello->id;
+                streamSession->send(error_msg, [streamSession](boost::system::error_code, std::size_t) { streamSession->stop(); });
+                return;
+            }
+        }
+    }
+
     std::lock_guard<std::mutex> lock(Config::instance().getMutex());
     if (baseMessage.type == message_type::kTime)
     {
@@ -431,51 +466,14 @@ void Server::onMessageReceived(const std::shared_ptr<StreamSession>& streamSessi
             make_shared<jsonrpcpp::Notification>("Client.OnVolumeChanged", jsonrpcpp::Parameter("id", streamSession->clientId, "volume", volume));
         controlServer_->send(notification->to_json().dump());
     }
-    else if (baseMessage.type == message_type::kHello)
+    else if (hello)
     {
-        msg::Hello helloMsg;
-        helloMsg.deserialize(baseMessage, buffer);
-        streamSession->clientId = helloMsg.getUniqueId();
-        auto auth = helloMsg.getAuth();
-        // TODO: don't log passwords
-        LOG(INFO, LOG_TAG) << "Hello from " << streamSession->clientId << ", host: " << helloMsg.getHostName() << ", v" << helloMsg.getVersion()
+        const auto& helloMsg = *hello;
+        const auto client_id = helloMsg.getUniqueId();
+        streamSession->clientId = client_id;
+        LOG(INFO, LOG_TAG) << "Hello from " << client_id << ", host: " << helloMsg.getHostName() << ", v" << helloMsg.getVersion()
                            << ", ClientName: " << helloMsg.getClientName() << ", OS: " << helloMsg.getOS() << ", Arch: " << helloMsg.getArch()
-                           << ", Protocol version: " << helloMsg.getProtocolVersion() << ", Auth: " << auth.value_or(msg::Hello::Auth{}).toJson().dump()
-                           << "\n";
-
-        if (settings_.auth.enabled)
-        {
-            ErrorCode ec;
-            if (auth.has_value())
-                ec = streamSession->authinfo.authenticate(auth->scheme, auth->param);
-
-            std::shared_ptr<msg::Error> error_msg;
-            if (!auth.has_value() || ec)
-            {
-                if (ec)
-                    LOG(ERROR, LOG_TAG) << "Authentication failed: " << ec.detailed_message() << "\n";
-                else
-                    LOG(ERROR, LOG_TAG) << "Authentication required\n";
-                error_msg = make_shared<msg::Error>(401, "Unauthorized", ec ? ec.detailed_message() : "Authentication required");
-            }
-            else if (!streamSession->authinfo.hasPermission("Streaming"))
-            {
-                std::string error = "Permission 'Streaming' missing";
-                LOG(ERROR, LOG_TAG) << error << "\n";
-                error_msg = make_shared<msg::Error>(403, "Forbidden", error);
-            }
-
-            if (error_msg)
-            {
-                error_msg->refersTo = helloMsg.id;
-                streamSession->send(error_msg, [streamSession](boost::system::error_code ec, std::size_t length)
-                {
-                    LOG(DEBUG, LOG_TAG) << "Sent result: " << ec << ", len: " << length << "\n";
-                    streamSession->stop();
-                });
-                return;
-            }
-        }
+                           << ", Protocol version: " << helloMsg.getProtocolVersion() << "\n";
 
         bool newGroup(false);
         GroupPtr group = Config::instance().getGroupFromClient(streamSession->clientId);
@@ -526,10 +524,10 @@ void Server::onMessageReceived(const std::shared_ptr<StreamSession>& streamSessi
 
         // LOG(DEBUG, LOG_TAG) << "Sending meta data to " << streamSession->clientId << "\n";
         // streamSession->send(stream->getMeta());
-        streamSession->setPcmStream(stream);
         auto headerChunk = stream->getHeader();
         LOG(DEBUG, LOG_TAG) << "Sending codec header to " << streamSession->clientId << "\n";
         streamSession->send(headerChunk);
+        streamSession->setPcmStream(stream);
 
         if (newGroup)
         {

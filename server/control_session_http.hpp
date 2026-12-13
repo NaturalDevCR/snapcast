@@ -69,6 +69,7 @@ private:
     void on_read(beast::error_code ec, std::size_t bytes_transferred);
     /// HTTP on write callback
     void on_write(beast::error_code ec, std::size_t bytes, bool close);
+    void shutdown();
 
     /// Handle an incoming HTTP request
     template <class Body, class Allocator, class Send>

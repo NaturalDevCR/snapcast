@@ -47,7 +47,6 @@ void StreamUri::parse(const std::string& stream_uri)
     // https://en.wikipedia.org/wiki/Uniform_Resource_Identifier
     // scheme:[//[user:password@]host[:port]][/]path[?query][#fragment]
     // would be more elegant with regex. Not yet supported on my dev machine's gcc 4.8 :(
-    LOG(DEBUG, LOG_TAG) << "StreamUri: " << stream_uri << "\n";
     size_t pos;
 
     // Remove leading and trailing quotes
@@ -57,9 +56,6 @@ void StreamUri::parse(const std::string& stream_uri)
     while (!uri.empty() && ((uri[uri.length() - 1] == '\'') || (uri[uri.length() - 1] == '"')))
         uri = uri.substr(0, this->uri.length() - 1);
 
-    // string decodedUri = strutils::uriDecode(uri);
-    // LOG(DEBUG, LOG_TAG) << "StreamUri decoded: " << decodedUri << "\n";
-
     string tmp(uri);
 
     // Parse scheme
@@ -68,7 +64,6 @@ void StreamUri::parse(const std::string& stream_uri)
         throw invalid_argument("missing ':'");
     scheme = strutils::uriDecode(strutils::trim_copy(tmp.substr(0, pos)));
     tmp = tmp.substr(pos + 1);
-    LOG(TRACE, LOG_TAG) << "scheme: '" << scheme << "', tmp: '" << tmp << "'\n";
     // tmp = //[user:password@]host[:port][/]path[?query][#fragment]
 
     if (tmp.find("//") != 0)
@@ -106,7 +101,6 @@ void StreamUri::parse(const std::string& stream_uri)
     path = tmp;
     pos = std::min(path.find('?'), path.find('#'));
     path = strutils::uriDecode(strutils::trim_copy(path.substr(0, pos)));
-    LOG(TRACE, LOG_TAG) << "host: '" << host << "', tmp: '" << tmp << "', path: '" << path << "'\n";
 
     string queryStr;
     pos = tmp.find('?');
@@ -114,7 +108,6 @@ void StreamUri::parse(const std::string& stream_uri)
     {
         tmp = tmp.substr(pos + 1);
         queryStr = tmp;
-        LOG(TRACE, LOG_TAG) << "path: '" << path << "', tmp: '" << tmp << "', query: '" << queryStr << "'\n";
     }
 
     pos = tmp.find('#');
@@ -123,7 +116,6 @@ void StreamUri::parse(const std::string& stream_uri)
         queryStr = tmp.substr(0, pos);
         tmp = tmp.substr(pos + 1);
         fragment = strutils::uriDecode(strutils::trim_copy(tmp));
-        LOG(TRACE, LOG_TAG) << "query: '" << queryStr << "', fragment: '" << fragment << "', tmp: '" << tmp << "'\n";
     }
 
     vector<string> keyValueList = strutils::split(queryStr, '&');
@@ -137,7 +129,7 @@ void StreamUri::parse(const std::string& stream_uri)
             query[key] = value;
         }
     }
-    LOG(DEBUG, LOG_TAG) << "StreamUri.toString: " << toString() << "\n";
+    LOG(DEBUG, LOG_TAG) << "Parsed " << scheme << " URI for host '" << host << "'\n";
 }
 
 

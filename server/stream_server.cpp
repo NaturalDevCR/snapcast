@@ -85,6 +85,9 @@ void StreamServer::onChunkEncoded(const PcmStream* pcmStream, bool isDefaultStre
 
     for (const auto& session : sessions)
     {
+        const auto session_stream = session->pcmStream();
+        if (settings_.auth.enabled && !session_stream)
+            continue;
         if (!settings_.stream.sendAudioToMutedClients)
         {
             std::lock_guard<std::mutex> lock(Config::instance().getMutex());
@@ -104,9 +107,7 @@ void StreamServer::onChunkEncoded(const PcmStream* pcmStream, bool isDefaultStre
             }
         }
 
-        if (!session->pcmStream() && isDefaultStream) //->getName() == "default")
-            session->send(buffer);
-        else if (session->pcmStream().get() == pcmStream)
+        if ((!session_stream && isDefaultStream) || session_stream.get() == pcmStream)
             session->send(buffer);
     }
 }
@@ -119,11 +120,10 @@ void StreamServer::onMessageReceived(const std::shared_ptr<StreamSession>& strea
         if (messageReceiver_ != nullptr)
             messageReceiver_->onMessageReceived(streamSession, baseMessage, buffer);
     }
-    catch (const std::exception& e)
+    catch (const std::exception&)
     {
-        LOG(ERROR, LOG_TAG) << "Server::onMessageReceived exception: " << e.what() << ", message type: " << baseMessage.type << "\n";
-        auto session = getStreamSession(streamSession.get());
-        session->stop();
+        LOG(ERROR, LOG_TAG) << "Failed to process streaming message " << baseMessage.type << "\n";
+        streamSession->stop();
     }
 }
 

@@ -1,4 +1,6 @@
 set(SERVER_SOURCES
+    auth_setup.cpp
+    auth_tls.cpp
     authinfo.cpp
     config.cpp
     control_server.cpp

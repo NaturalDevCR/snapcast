@@ -400,9 +400,8 @@ Pass an empty `name` to restore the default display name. The response and notif
 Read the latest 1,000 changes retained by Snapserver. The server saves the log
 to `activity.json` in its data directory about two seconds after a change and
 on clean shutdown. This method is available over HTTP, WebSocket, and raw TCP.
-Activity entries are returned only in response to this request. The standard
-`snapserver` executable disables native authorization, so anyone with access
-to its control API can query the log.
+Activity entries are returned only in response to this request. With native
+authorization enabled, the account needs the `Server.GetActivityLog` permission.
 
 ```json
 {"id":42,"jsonrpc":"2.0","method":"Server.GetActivityLog","params":{"after_id":0,"limit":100}}
@@ -447,9 +446,8 @@ appears as that connection's peer. HTTP and WebSocket clients can supply
 are `tcp`, `http`, `https`, `ws` and `wss`. Volume or mute reported by
 Snapclient appears as `Client.ReportVolume` with transport `snapclient` and
 a client-reported `actor.client_id`. The user agent and client ID are
-self-reported. Builds with native authorization enabled require permission
-for `Server.GetActivityLog` and include `actor.username` when the actor is
-authenticated.
+self-reported. When native authorization is enabled, authenticated events also
+include `actor.username`.
 
 #### Declaring a controller name
 

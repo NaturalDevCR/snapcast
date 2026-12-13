@@ -267,6 +267,12 @@ void ControlSessionHttp::handle_request(http::request<Body, http::basic_fields<A
     {
         if (req.target() != "/jsonrpc")
             return send(bad_request("Illegal request-target"));
+        if (settings_.auth.enabled)
+        {
+            auto content_type = req[http::field::content_type];
+            if (!beast::iequals(content_type.substr(0, content_type.find(';')), "application/json"))
+                return send(bad_request("Expected application/json"));
+        }
 
         const auto agent = req[http::field::user_agent];
         setUserAgent(std::string_view(agent.data(), agent.size()));
@@ -292,6 +298,13 @@ void ControlSessionHttp::handle_request(http::request<Body, http::basic_fields<A
     auto pos = target.find(image_cache_target);
     if (pos != std::string::npos)
     {
+        if (!authinfo.hasPermission("Server.GetStatus"))
+        {
+            http::response<http::empty_body> res{http::status::forbidden, req.version()};
+            res.keep_alive(req.keep_alive());
+            res.content_length(0);
+            return send(std::move(res));
+        }
         pos += image_cache_target.size();
         target = target.substr(pos);
         auto image = ImageCache::instance().getImage(std::string(target));
@@ -365,27 +378,8 @@ void ControlSessionHttp::handle_request(http::request<Body, http::basic_fields<A
 
 void ControlSessionHttp::on_read(beast::error_code ec, std::size_t bytes_transferred)
 {
-    // This means they closed the connection
-    if ((ec == http::error::end_of_stream) || (ec == boost::asio::error::connection_reset))
-    {
-        if (is_ssl_)
-        {
-#ifdef HAS_OPENSSL
-            ssl_socket_->async_shutdown([&](const boost::system::error_code& error)
-            {
-                if (error.failed())
-                    LOG(INFO, LOG_TAG) << "Failed to shudown ssl socket: " << error << "\n";
-                else if (boost::system::error_code res = ssl_socket_->next_layer().shutdown(tcp_socket::shutdown_send, ec); res.failed())
-                    LOG(ERROR, LOG_TAG) << "Failed to shudown socket: " << res << "\n";
-            });
-#endif
-        }
-        else if (boost::system::error_code res = tcp_socket_->shutdown(tcp_socket::shutdown_send, ec); res.failed())
-        {
-            LOG(ERROR, LOG_TAG) << "Failed to shudown socket: " << res << "\n";
-        }
-        return;
-    }
+    if (ec == http::error::end_of_stream || ec == boost::asio::error::connection_reset)
+        return shutdown();
 
     // Handle the error, if any
     if (ec)
@@ -394,13 +388,61 @@ void ControlSessionHttp::on_read(beast::error_code ec, std::size_t bytes_transfe
         return;
     }
 
-    LOG(DEBUG, LOG_TAG) << "read: " << bytes_transferred << ", method: " << req_.method_string() << ", content type: " << req_[beast::http::field::content_type]
-                        << ", target: " << req_.target() << ", body: " << req_.body() << "\n";
+    LOG(DEBUG, LOG_TAG) << "Read " << bytes_transferred << " HTTP bytes, method: " << req_.method_string() << "\n";
+
+    auto send = [this](auto&& response)
+    {
+        // The lifetime of the message has to extend
+        // for the duration of the async operation so
+        // we use a shared_ptr to manage it.
+        using response_type = typename std::decay<decltype(response)>::type; // NOLINT
+        auto sp = std::make_shared<response_type>(std::forward<decltype(response)>(response));
+
+        // Write the response
+#ifdef HAS_OPENSSL
+        if (is_ssl_)
+        {
+            http::async_write(this->ssl_socket_.value(), *sp, [this, self = this->shared_from_this(), sp](beast::error_code ec, std::size_t bytes)
+            { this->on_write(ec, bytes, sp->need_eof()); });
+        }
+        else
+#endif
+        {
+            http::async_write(this->tcp_socket_.value(), *sp, [this, self = this->shared_from_this(), sp](beast::error_code ec, std::size_t bytes)
+            { this->on_write(ec, bytes, sp->need_eof()); });
+        }
+    };
+
+    if (settings_.auth.enabled)
+    {
+        auto deny = [&](http::status status)
+        {
+            http::response<http::empty_body> response{status, req_.version()};
+            response.keep_alive(req_.keep_alive());
+            if (status == http::status::unauthorized)
+                response.set(http::field::www_authenticate, "Basic realm=\"Snapcast\", charset=\"UTF-8\"");
+            response.content_length(0);
+            send(std::move(response));
+        };
+        authinfo.reset();
+        if (!is_ssl_)
+            return deny(http::status::forbidden);
+        const auto origin = req_[http::field::origin];
+        if (!origin.empty() && origin != "https://" + std::string(req_[http::field::host]))
+            return deny(http::status::forbidden);
+
+        // Streaming authenticates with the binary Hello after the WSS upgrade.
+        if (!websocket::is_upgrade(req_) || req_.target() != "/stream")
+        {
+            const auto auth_header = req_[http::field::authorization];
+            if (auth_header.empty() || authinfo.authenticate(std::string(auth_header)))
+                return deny(http::status::unauthorized);
+        }
+    }
 
     // See if it is a WebSocket Upgrade
     if (websocket::is_upgrade(req_))
     {
-        LOG(DEBUG, LOG_TAG) << "websocket upgrade, target: " << req_.target() << "\n";
         if ((req_.target() == "/jsonrpc") || (req_.target() == "/stream"))
         {
 #ifdef HAS_OPENSSL
@@ -421,7 +463,8 @@ void ControlSessionHttp::on_read(beast::error_code ec, std::size_t bytes_transfe
                         {
                             const auto agent = req_[http::field::user_agent];
                             auto ws_session = make_shared<ControlSessionWebsocket>(message_receiver_, std::move(*ws), settings_,
-                                                                                   std::string_view(agent.data(), agent.size()));
+                                                                                  std::string_view(agent.data(), agent.size()));
+                            ws_session->authinfo = std::move(authinfo);
                             message_receiver_->onNewSession(std::move(ws_session));
                         }
                         else // if (req_.target() == "/stream")
@@ -465,41 +508,7 @@ void ControlSessionHttp::on_read(beast::error_code ec, std::size_t bytes_transfe
         return;
     }
 
-    auto authheader = req_[beast::http::field::authorization];
-    if (!authheader.empty())
-    {
-        // TODO: don't log passwords
-        // LOG(INFO, LOG_TAG) << "Auth header: " << authheader << "\n";
-        auto ec = authinfo.authenticate(std::string{authheader});
-        if (ec)
-        {
-            LOG(ERROR, LOG_TAG) << "Authentication failed: " << ec.detailed_message() << "\n";
-        }
-    }
-
-    // Send the response
-    handle_request(std::move(req_), [this](auto&& response)
-    {
-        // The lifetime of the message has to extend
-        // for the duration of the async operation so
-        // we use a shared_ptr to manage it.
-        using response_type = typename std::decay<decltype(response)>::type; // NOLINT
-        auto sp = std::make_shared<response_type>(std::forward<decltype(response)>(response));
-
-        // Write the response
-#ifdef HAS_OPENSSL
-        if (is_ssl_)
-        {
-            http::async_write(this->ssl_socket_.value(), *sp, [this, self = this->shared_from_this(), sp](beast::error_code ec, std::size_t bytes)
-            { this->on_write(ec, bytes, sp->need_eof()); });
-        }
-        else
-#endif
-        {
-            http::async_write(this->tcp_socket_.value(), *sp, [this, self = this->shared_from_this(), sp](beast::error_code ec, std::size_t bytes)
-            { this->on_write(ec, bytes, sp->need_eof()); });
-        }
-    });
+    handle_request(std::move(req_), std::move(send));
 }
 
 
@@ -515,25 +524,7 @@ void ControlSessionHttp::on_write(beast::error_code ec, std::size_t bytes, bool 
     }
 
     if (close)
-    {
-        // This means we should close the connection, usually because
-        // the response indicated the "Connection: close" semantic.
-        boost::system::error_code res;
-#ifdef HAS_OPENSSL
-        if (is_ssl_)
-        {
-            res = ssl_socket_->shutdown(res);
-        }
-        else
-#endif
-        {
-            res = tcp_socket_->shutdown(tcp_socket::shutdown_send, ec);
-        }
-
-        if (res.failed())
-            LOG(ERROR, LOG_TAG) << "Failed to shudown socket: " << res << "\n";
-        return;
-    }
+        return shutdown();
 
     // Clear contents of the request message,
     // otherwise the read behavior is undefined.
@@ -550,6 +541,26 @@ void ControlSessionHttp::on_write(beast::error_code ec, std::size_t bytes, bool 
     {
         http::async_read(*tcp_socket_, buffer_, req_, [this, self = shared_from_this()](beast::error_code ec, std::size_t bytes) { on_read(ec, bytes); });
     }
+}
+
+
+void ControlSessionHttp::shutdown()
+{
+#ifdef HAS_OPENSSL
+    if (is_ssl_)
+    {
+        ssl_socket_->async_shutdown([self = shared_from_this()](beast::error_code ec)
+        {
+            if (ec && ec != boost::asio::ssl::error::stream_truncated && ec != boost::asio::error::connection_reset)
+                LOG(DEBUG, LOG_TAG) << "TLS shutdown: " << ec.message() << "\n";
+        });
+        return;
+    }
+#endif
+    beast::error_code ec;
+    tcp_socket_->shutdown(tcp_socket::shutdown_send, ec);
+    if (ec && ec != boost::asio::error::not_connected)
+        LOG(DEBUG, LOG_TAG) << "HTTP shutdown: " << ec.message() << "\n";
 }
 
 

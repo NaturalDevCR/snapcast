@@ -63,7 +63,7 @@ bool Request::hasPermission(const AuthInfo& authinfo) const
     if (requiresAuthentication() && !authinfo.isAuthenticated())
         return false;
 
-    return authinfo.hasPermission(method());
+    return !requiresAuthorization() || authinfo.hasPermission(method());
 }
 
 const std::string& Request::method() const
@@ -992,7 +992,6 @@ Request::Description ServerGetStatusRequest::description() const
 }
 
 
-
 ServerDeleteClientRequest::ServerDeleteClientRequest(const Server& server) : Request(server, "Server.DeleteClient")
 {
 }
@@ -1036,21 +1035,17 @@ ServerAuthenticateRequest::ServerAuthenticateRequest(const Server& server) : Req
 
 void ServerAuthenticateRequest::execute(const jsonrpcpp::request_ptr& request, AuthInfo& authinfo, const OnResponse& on_response)
 {
-    // clang-format off
-    // Request:      {"id":8,"jsonrpc":"2.0","method":"Server.Authenticate","params":{"scheme":"Basic","param":"YmFkYWl4OnNlY3JldA=="}}
-    // Response:     {"id":8,"jsonrpc":"2.0","result":"ok"}
-    // Request:      {"id":8,"jsonrpc":"2.0","method":"Server.Authenticate","params":{"scheme":"Bearer","param":"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjE3MTg1NjQ1MTYsImlhdCI6MTcxODUyODUxNiwic3ViIjoiQmFkYWl4In0.gHrMVp7jTAg8aCSg3cttcfIxswqmOPuqVNOb5p79Cn0NmAqRmLXtDLX4QjOoOqqb66ezBBeikpNjPi_aO18YPoNmX9fPxSwcObTHBupnm5eugEpneMPDASFUSE2hg8rrD_OEoAVxx6hCLln7Z3ILyWDmR6jcmy7z0bp0BiAqOywUrFoVIsnlDZRs3wOaap5oS9J2oaA_gNi_7OuvAhrydn26LDhm0KiIqEcyIholkpRHrDYODkz98h2PkZdZ2U429tTvVhzDBJ1cBq2Zq3cvuMZT6qhwaUc8eYA8fUJ7g65iP4o2OZtUzlfEUqX1TKyuWuSK6CUlsZooNE-MSCT7_w"}}
-    // Response:     {"id":8,"jsonrpc":"2.0","result":"ok"}
-    // Request:      {"id":8,"jsonrpc":"2.0","method":"Server.Authenticate","params":{"scheme":"Plain","param":"<user>:<password>"}}
-    // Response:     {"id":8,"jsonrpc":"2.0","result":"ok"}
-    // clang-format on
+    if (getSettings().auth.enabled)
+    {
+        auto response = std::make_shared<jsonrpcpp::Response>(request->id(), jsonrpcpp::Error("Authenticate during the HTTPS or WSS handshake", 403));
+        on_response(std::move(response), nullptr);
+        return;
+    }
 
     checkParams(request, {"scheme", "param"});
 
     auto scheme = request->params().get<std::string>("scheme");
     auto param = request->params().get<std::string>("param");
-    // TODO: don't log passwords
-    LOG(INFO, LOG_TAG) << "Authorization scheme: " << scheme << ", param: " << param << "\n";
     auto ec = authinfo.authenticate(scheme, param);
 
     std::shared_ptr<jsonrpcpp::Response> response;

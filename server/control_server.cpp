@@ -77,9 +77,12 @@ ControlServer::ControlServer(boost::asio::io_context& io_context, const ServerSe
         if (settings.ssl.verify_clients)
         {
             boost::system::error_code ec;
-            ssl_context_.set_default_verify_paths(ec);
-            if (ec.failed())
-                LOG(WARNING, LOG_TAG) << "Failed to load system certificates: " << ec << "\n";
+            if (!settings_.auth.enabled)
+            {
+                ssl_context_.set_default_verify_paths(ec);
+                if (ec.failed())
+                    LOG(WARNING, LOG_TAG) << "Failed to load system certificates: " << ec << "\n";
+            }
             for (const auto& cert_path : settings_.ssl.client_certs)
             {
                 LOG(DEBUG, LOG_TAG) << "Loading client certificate: " << cert_path << "\n";
@@ -139,7 +142,7 @@ void ControlServer::send(const std::string& message, const ControlSession* exclu
         if (auto session = s.lock())
         {
             if (session.get() != excludeSession)
-                session->sendAsync(message);
+                session->sendNotification(message);
         }
     }
     cleanup();
@@ -185,18 +188,18 @@ void ControlServer::startAccept()
             auto port = socket.local_endpoint().port();
             LOG(NOTICE, LOG_TAG) << "New connection from: " << socket.remote_endpoint().address().to_string() << ", port: " << port << "\n";
 
-            if (port == settings_.tcp_control.port)
+            if (settings_.tcp_control.enabled && port == settings_.tcp_control.port)
             {
                 auto session = make_shared<ControlSessionTcp>(this, std::move(socket), settings_);
                 onNewSession(std::move(session));
             }
-            else if (port == settings_.http.port)
+            else if (settings_.http.enabled && port == settings_.http.port)
             {
                 auto session = make_shared<ControlSessionHttp>(this, std::move(socket), settings_);
                 onNewSession(std::move(session));
             }
 #ifdef HAS_OPENSSL
-            else if (port == settings_.http.ssl_port)
+            else if (settings_.http.ssl_enabled && port == settings_.http.ssl_port)
             {
                 auto session = make_shared<ControlSessionHttp>(this, ssl_socket(std::move(socket), ssl_context_), settings_);
                 onNewSession(std::move(session));

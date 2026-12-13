@@ -148,7 +148,13 @@ Sample JSON payload (whitespace added for readability):
 }
 ```
 
-The field `Auth` is optional and only used if authentication and authorization is enabled on the server.
+When native authorization is enabled, connect via WSS and provide `Auth` with
+scheme `Basic`. The account must have `Streaming` permission and a
+`stream_client` mapping to the ID Snapserver computes from `ID` and `Instance`.
+A successful `Hello` is required before the server sends settings, codec headers,
+or audio. When authorization is disabled, `Auth` is optional.
+
+When the optional boolean `IDIsExplicit` is `true`, the client supplied `ID` explicitly. The server uses it as the default display name, without the instance suffix used in the client ID.
 
 When the optional boolean `IDIsExplicit` is `true`, the client supplied `ID` explicitly. The server uses it as the default display name, without the instance suffix used in the client ID.
 

@@ -82,6 +82,13 @@ void ControlSessionWebsocket::stop()
 }
 
 
+void ControlSessionWebsocket::sendNotification(const std::string& message)
+{
+    if (authinfo.hasPermission("Control.Notifications") && authinfo.hasPermission("Server.GetStatus"))
+        sendAsync(message);
+}
+
+
 void ControlSessionWebsocket::sendAsync(const std::string& message)
 {
     boost::asio::post(strand_, [this, self = shared_from_this(), msg = message]() mutable

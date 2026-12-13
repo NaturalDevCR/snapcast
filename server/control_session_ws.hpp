@@ -64,6 +64,7 @@ public:
 
     /// Sends a message to the client (asynchronous)
     void sendAsync(const std::string& message) override;
+    void sendNotification(const std::string& message) override;
 
 private:
     // Websocket methods
