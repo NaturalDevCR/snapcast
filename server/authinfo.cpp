@@ -24,11 +24,16 @@
 #include "common/base64.h"
 #include "common/utils/string_utils.hpp"
 
-// 3rd party headers
+#ifdef HAS_OPENSSL
+#include <openssl/crypto.h>
+#include <openssl/evp.h>
+#include <openssl/rand.h>
+#endif
 
 // standard headers
 #include <algorithm>
-#include <chrono>
+#include <array>
+#include <string_view>
 #include <string>
 #include <system_error>
 
@@ -98,21 +103,156 @@ std::error_code make_error_code(AuthErrc errc)
 }
 
 
+namespace
+{
+constexpr std::string_view verifier_prefix = "pbkdf2-sha256$";
+constexpr size_t salt_length = 16;
+constexpr size_t digest_length = 32;
+constexpr int iterations = 600000;
+
+bool validVerifier(std::string_view verifier)
+{
+    if (verifier.substr(0, verifier_prefix.size()) != verifier_prefix)
+        return false;
+    verifier.remove_prefix(verifier_prefix.size());
+    if (verifier.size() != 2 * salt_length + 1 + 2 * digest_length || verifier[2 * salt_length] != '$')
+        return false;
+    auto is_hex = [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); };
+    return std::all_of(verifier.begin(), verifier.begin() + 2 * salt_length, is_hex) &&
+           std::all_of(verifier.begin() + 2 * salt_length + 1, verifier.end(), is_hex);
+}
+
+#ifdef HAS_OPENSSL
+template <size_t N>
+std::array<unsigned char, N> decodeHex(std::string_view hex)
+{
+    std::array<unsigned char, N> bytes{};
+    auto digit = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+    for (size_t i = 0; i < bytes.size(); ++i)
+        bytes[i] = static_cast<unsigned char>(digit(hex[2 * i]) * 16 + digit(hex[2 * i + 1]));
+    return bytes;
+}
+template <size_t N>
+std::string encodeHex(const std::array<unsigned char, N>& bytes)
+{
+    static constexpr char digits[] = "0123456789abcdef";
+    std::string result;
+    result.reserve(bytes.size() * 2);
+    for (const auto byte : bytes)
+    {
+        result.push_back(digits[byte >> 4]);
+        result.push_back(digits[byte & 0x0f]);
+    }
+    return result;
+}
+
+bool derivePassword(const std::string& password, const std::array<unsigned char, salt_length>& salt,
+                    std::array<unsigned char, digest_length>& digest)
+{
+    return PKCS5_PBKDF2_HMAC(password.data(), static_cast<int>(password.size()), salt.data(), salt.size(), iterations, EVP_sha256(), digest.size(),
+                            digest.data()) == 1;
+}
+#endif
+
+bool verifyPassword(std::string_view verifier, const std::string& password)
+{
+#ifdef HAS_OPENSSL
+    verifier.remove_prefix(verifier_prefix.size());
+    const auto salt = decodeHex<salt_length>(verifier);
+    const auto expected = decodeHex<digest_length>(verifier.substr(2 * salt_length + 1));
+    std::array<unsigned char, digest_length> digest{};
+    return derivePassword(password, salt, digest) && CRYPTO_memcmp(digest.data(), expected.data(), digest.size()) == 0;
+#else
+    std::ignore = verifier;
+    std::ignore = password;
+    return false;
+#endif
+}
+}
+
+
+void ServerSettings::Authorization::init(const std::vector<std::string>& conf_roles, const std::vector<std::string>& conf_users,
+                                         const std::vector<std::string>& stream_clients)
+{
+    roles.clear();
+    users.clear();
+    for (const auto& entry : conf_roles)
+    {
+        auto role = std::make_shared<Role>(entry);
+        if (role->role.empty() || entry.find(':') == std::string::npos ||
+            std::any_of(roles.begin(), roles.end(), [&](const auto& existing) { return existing->role == role->role; }))
+            throw SnapException("Invalid or duplicate authorization role");
+        roles.push_back(std::move(role));
+    }
+
+    auto empty_role = std::make_shared<Role>();
+    for (const auto& entry : conf_users)
+    {
+        User user(entry);
+        if (user.name.empty() || user.name.size() > 128 || user.name.find_first_of(" \t\r\n") != std::string::npos ||
+            !validVerifier(user.password_hash) ||
+            std::any_of(users.begin(), users.end(), [&](const User& existing) { return existing.name == user.name; }))
+            throw SnapException("Invalid or duplicate authorization user; expected name:pbkdf2-sha256$<salt>$<digest>:role");
+        auto role = std::find_if(roles.begin(), roles.end(), [&](const auto& candidate) { return candidate->role == user.role_name; });
+        if (!user.role_name.empty() && role == roles.end())
+            throw SnapException("Unknown role for authorization user '" + user.name + "'");
+        user.role = user.role_name.empty() ? empty_role : *role;
+        users.push_back(std::move(user));
+    }
+    if (users.empty())
+        throw SnapException("Authorization requires at least one user");
+
+    for (const auto& entry : stream_clients)
+    {
+        std::string client_id;
+        const auto name = utils::string::split_left(entry, ':', client_id);
+        auto user = std::find_if(users.begin(), users.end(), [&](const User& candidate) { return candidate.name == name; });
+        if (client_id.empty() || user == users.end() || !user->stream_client_id.empty() ||
+            std::any_of(users.begin(), users.end(), [&](const User& candidate) { return candidate.stream_client_id == client_id; }))
+            throw SnapException("Invalid or duplicate authorization stream_client; expected username:client-id");
+        user->stream_client_id = client_id;
+    }
+}
+
+
+std::string AuthInfo::makePasswordVerifier(const std::string& password)
+{
+#ifdef HAS_OPENSSL
+    if (password.empty() || password.size() > 1536)
+        throw SnapException("Invalid password length");
+    std::array<unsigned char, salt_length> salt{};
+    std::array<unsigned char, digest_length> digest{};
+    if (RAND_bytes(salt.data(), salt.size()) != 1 || !derivePassword(password, salt, digest))
+        throw SnapException("Could not generate password verifier");
+    return std::string(verifier_prefix) + encodeHex(salt) + '$' + encodeHex(digest);
+#else
+    std::ignore = password;
+    throw SnapException("Authorization requires an OpenSSL build");
+#endif
+}
+
+
 AuthInfo::AuthInfo(ServerSettings::Authorization auth_settings) : is_authenticated_(false), auth_settings_(std::move(auth_settings))
 {
 }
 
 
-ErrorCode AuthInfo::validateUser(const std::string& username, const std::optional<std::string>& password) const
+void AuthInfo::reset()
+{
+    is_authenticated_ = false;
+    username_.clear();
+}
+
+
+ErrorCode AuthInfo::validateUser(const std::string& username, const std::string& password) const
 {
     if (!auth_settings_.enabled)
         return {};
-
-    auto iter = std::find_if(auth_settings_.users.begin(), auth_settings_.users.end(),
-                             [&](const ServerSettings::Authorization::User& user) { return user.name == username; });
-    if (iter == auth_settings_.users.end())
+    auto user = std::find_if(auth_settings_.users.begin(), auth_settings_.users.end(),
+                             [&](const ServerSettings::Authorization::User& candidate) { return candidate.name == username; });
+    if (user == auth_settings_.users.end())
         return ErrorCode{AuthErrc::unknown_user};
-    if (password.has_value() && (iter->password != password.value()))
+    if (password.empty() || !validVerifier(user->password_hash) || !verifyPassword(user->password_hash, password))
         return ErrorCode{AuthErrc::wrong_password};
     return {};
 }
@@ -120,135 +260,65 @@ ErrorCode AuthInfo::validateUser(const std::string& username, const std::optiona
 
 ErrorCode AuthInfo::authenticate(const std::string& scheme, const std::string& param)
 {
-    std::string scheme_normed = utils::string::trim_copy(utils::string::tolower_copy(scheme));
-    std::string param_normed = utils::string::trim_copy(param);
-    if (scheme_normed == "basic")
-        return authenticateBasic(param_normed);
-    else if (scheme_normed == "plain")
-        return authenticatePlain(param_normed);
-    // else if (scheme_normed == "bearer")
-    //     return authenticateBearer(param_normed);
-
-    return {AuthErrc::auth_scheme_not_supported, "Scheme must be 'Basic' or 'Plain'"}; // or 'Bearer'"};
+    reset();
+    const std::string normalized = utils::string::trim_copy(utils::string::tolower_copy(scheme));
+    if (normalized == "basic")
+        return authenticateBasic(utils::string::trim_copy(param));
+    if (normalized == "plain" && !auth_settings_.enabled)
+        return authenticatePlain(utils::string::trim_copy(param));
+    return {AuthErrc::auth_scheme_not_supported, "Unsupported authentication scheme"};
 }
 
 
 ErrorCode AuthInfo::authenticate(const std::string& auth)
 {
-    LOG(INFO, LOG_TAG) << "authenticate: " << auth << "\n";
     std::string param;
-    std::string scheme = utils::string::split_left(utils::string::trim_copy(auth), ' ', param);
+    const std::string scheme = utils::string::split_left(utils::string::trim_copy(auth), ' ', param);
     return authenticate(scheme, param);
 }
 
 
 ErrorCode AuthInfo::authenticateBasic(const std::string& credentials)
 {
-    is_authenticated_ = false;
-    std::string username = base64_decode(credentials);
-    std::string password;
-    username_ = utils::string::split_left(username, ':', password);
-    auto ec = validateUser(username_, password);
-
-    LOG(INFO, LOG_TAG) << "Authorization basic: " << credentials << ", user: " << username_ << ", password: " << password << "\n";
-    is_authenticated_ = (ec.value() == 0);
-    return ec;
+    reset();
+    if (credentials.size() > 2048)
+        return ErrorCode{AuthErrc::wrong_password};
+    const auto decoded = base64_decode(credentials);
+    if (auth_settings_.enabled && (decoded.find(':') == std::string::npos || base64_encode(decoded) != credentials))
+        return ErrorCode{AuthErrc::wrong_password};
+    return authenticatePlain(decoded);
 }
 
 
 ErrorCode AuthInfo::authenticatePlain(const std::string& user_password)
 {
-    is_authenticated_ = false;
+    reset();
     std::string password;
-    username_ = utils::string::split_left(user_password, ':', password);
-    auto ec = validateUser(username_, password);
-
-    // TODO: don't log passwords
-    LOG(INFO, LOG_TAG) << "Authorization basic: " << user_password << ", user: " << username_ << "\n"; // , password: " << password << "\n";
-    is_authenticated_ = (ec.value() == 0);
-    return ec;
-}
-
-
-#if 0
-ErrorCode AuthInfo::authenticateBearer(const std::string& token)
-{
-    is_authenticated_ = false;
-    std::ifstream ifs(auth_settings_.ssl.certificate);
-    std::string certificate((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-    Jwt jwt;
-    if (!jwt.parse(token, certificate))
-        return {AuthErrc::token_validation_failed};
-    if (jwt.getExp().has_value())
-        expires_ = jwt.getExp().value();
-    username_ = jwt.getSub().value_or("");
-
-    LOG(INFO, LOG_TAG) << "Authorization token: " << token << ", user: " << username_ << ", claims: " << jwt.claims.dump() << "\n";
-
-    if (auto ec = validateUser(username_); ec)
-        return ec;
-
-    if (isExpired())
-        return {AuthErrc::expired};
-
-    is_authenticated_ = true;
-    return {};
-}
-
-
-ErrorOr<std::string> AuthInfo::getToken(const std::string& username, const std::string& password) const
-{
-    ErrorCode ec = validateUser(username, password);
-    if (ec)
-        return ec;
-
-    Jwt jwt;
-    auto now = std::chrono::system_clock::now();
-    jwt.setIat(now);
-    jwt.setExp(now + 10h);
-    jwt.setSub(username);
-    std::ifstream ifs(auth_settings_.ssl.certificate_key);
-    std::string certificate_key((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-    if (!ifs.good())
-        return ErrorCode{std::make_error_code(std::errc::io_error), "Failed to read private key file"};
-    // TODO tls: eroor handling
-    std::optional<std::string> token = jwt.getToken(certificate_key);
-    if (!token.has_value())
-        return ErrorCode{AuthErrc::failed_to_create_token};
-    return token.value();
-}
-#endif
-
-
-bool AuthInfo::isExpired() const
-{
-    if (expires_.has_value())
+    const std::string username = utils::string::split_left(user_password, ':', password);
+    auto ec = validateUser(username, password);
+    if (!ec)
     {
-        LOG(INFO, LOG_TAG) << "Expires in " << std::chrono::duration_cast<std::chrono::seconds>(expires_.value() - std::chrono::system_clock::now()).count()
-                           << " sec\n";
-        if (std::chrono::system_clock::now() > expires_.value())
-            return true;
+        username_ = username;
+        is_authenticated_ = true;
     }
-    return false;
+    return ec;
 }
 
 
 bool AuthInfo::isAuthenticated() const
 {
-    if (!auth_settings_.enabled)
-        return true;
-    return is_authenticated_;
+    return !auth_settings_.enabled || is_authenticated_;
 }
 
 
-// ErrorCode AuthInfo::isValid(const std::string& command) const
-// {
-//     std::ignore = command;
-//     if (isExpired())
-//         return {AuthErrc::expired};
+bool AuthInfo::canStream(const std::string& client_id) const
+{
+    if (!auth_settings_.enabled)
+        return true;
+    return hasPermission("Streaming") && std::any_of(auth_settings_.users.begin(), auth_settings_.users.end(),
+        [&](const auto& user) { return user.name == username_ && user.stream_client_id == client_id && !client_id.empty(); });
+}
 
-//     return {};
-// }
 
 const std::string& AuthInfo::username() const
 {
@@ -280,14 +350,14 @@ bool AuthInfo::hasPermission(const std::string& resource) const
     {
         auto not_perm_iter = std::find_if(role->permissions.begin(), role->permissions.end(), [&](const std::string& permission)
         {
-            if (!permission.empty() && (permission[0] != '-'))
+            if (permission.empty() || (permission[0] != '-'))
                 return false;
             return utils::string::wildcardMatch(permission.substr(1), resource);
         });
 
         if (not_perm_iter != role->permissions.end())
         {
-            LOG(DEBUG, LOG_TAG) << "Found non-permission for ressource '" << resource << "': '" << *perm_iter << "'\n";
+            LOG(DEBUG, LOG_TAG) << "Found non-permission for ressource '" << resource << "': '" << *not_perm_iter << "'\n";
             return false;
         }
 

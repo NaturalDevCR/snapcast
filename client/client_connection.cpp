@@ -27,6 +27,9 @@
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/connect.hpp>
 #include <boost/asio/read.hpp>
+#ifdef HAS_OPENSSL
+#include <boost/asio/ssl/host_name_verification.hpp>
+#endif
 #include <boost/asio/streambuf.hpp>
 #include <boost/asio/write.hpp>
 #include <boost/beast/core/flat_buffer.hpp>
@@ -700,6 +703,10 @@ boost::system::error_code ClientConnectionWss::doConnect(boost::asio::ip::basic_
         LOG(ERROR, LOG_TAG) << "Failed to set SNI Hostname\n";
         return {static_cast<int>(::ERR_get_error()), boost::asio::error::get_ssl_category()};
     }
+
+    // Verify the TLS identity before sending reusable credentials.
+    if (server_.verify_server_identity)
+        getWs().next_layer().set_verify_callback(boost::asio::ssl::host_name_verification(server_.uri.host));
 
     // Perform the SSL handshake
     getWs().next_layer().handshake(boost::asio::ssl::stream_base::client, ec);

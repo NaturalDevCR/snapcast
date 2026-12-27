@@ -3,6 +3,8 @@
 snapserver - Snapcast server
 .SH SYNOPSIS
 \fBsnapserver\fR [\fIOPTION\fR]...
+.br
+\fBsnapserver auth setup\fR [\fB-c\fR \fIconfig\fR] [\fB--role\fR \fIcontroller|admin|speaker\fR] [\fB--tls-host\fR \fIhost\fR]
 .SH DESCRIPTION
 Snapcast is a multiroom client-server audio player, where all clients are
 time synchronized with the server to play perfectly synced audio. It's not a
@@ -27,6 +29,12 @@ optional process priority [-20..19]
 .TP
 \fB-c, --config arg (=/etc/snapserver.conf)\fR
 Path to the configuration file
+.SS Authorization setup
+The setup command prompts for account credentials and saves a password verifier
+in the existing configuration. The default role is controller. The speaker role
+also requires a Snapclient ID. With \fB--tls-host\fR, setup generates a local
+self-signed certificate for the given host name or IP address and saves its paths.
+Authorization and the listeners are activated through the configuration file.
 .SH FILES
 .TP
 \fI/tmp/snapfifo\fR

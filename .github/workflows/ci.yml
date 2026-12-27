@@ -168,6 +168,16 @@ jobs:
           # This regression checks invalid accesses, not existing shutdown leaks.
           ASAN_OPTIONS: detect_leaks=0
         run: python3 test/stream_removal_test.py ./bin/snapserver
+      - name: TCP control lifecycle regression (ASan)
+        if: matrix.sanitizer == 'asan'
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+        run: python3 test/control_session_test.py ./bin/snapserver
+      - name: Activity log integration (ASan)
+        if: matrix.sanitizer == 'asan'
+        env:
+          ASAN_OPTIONS: detect_leaks=0
+        run: python3 test/activity_log_test.py ./bin/snapserver
 
 
   linux:
@@ -321,11 +331,6 @@ jobs:
       fail-fast: false
       matrix:
         xcode:
-          - "15.0"
-          - "15.1"
-          - "15.2"
-          - "15.3"
-          - "15.4"
           - "16.0"
           - "16.1"
           - "16.2"
@@ -338,20 +343,13 @@ jobs:
           - "26.4"
           - "26.5"
           - "26.6"
+          - "27.0"
+          - "27.1"
+          - "27.2"
         build_type:
           - Debug
           - Release
         include:
-          - xcode: "15.0"
-            os: macos-14
-          - xcode: "15.1"
-            os: macos-14
-          - xcode: "15.2"
-            os: macos-14
-          - xcode: "15.3"
-            os: macos-14
-          - xcode: "15.4"
-            os: macos-14
           - xcode: "16.0"
             os: macos-15
           - xcode: "16.1"
@@ -376,6 +374,12 @@ jobs:
             os: macos-26
           - xcode: "26.6"
             os: macos-26
+          - xcode: "27.0"
+            os: xcode-27
+          - xcode: "27.1"
+            os: xcode-27
+          - xcode: "27.2"
+            os: xcode-27
 
     runs-on: ${{ matrix.os }}
 

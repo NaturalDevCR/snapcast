@@ -17,6 +17,7 @@
 ***/
 
 // local headers
+#include "auth_setup.hpp"
 #include "common/popl.hpp"
 #include <algorithm>
 #include <cstddef>
@@ -64,6 +65,8 @@ int main(int argc, char* argv[])
         ServerSettings settings;
         std::string pcmSource = "pipe:///tmp/snapfifo?name=default";
         std::string config_file = "/etc/snapserver.conf";
+        if (argc > 1 && std::string_view(argv[1]) == "auth")
+            return runAuthSetup(argc - 1, argv + 1, config_file);
 
         OptionParser op("Allowed options");
         auto helpSwitch = op.add<Switch>("h", "help", "Produce help message, use -hh to show options from config file");
@@ -95,9 +98,10 @@ int main(int argc, char* argv[])
             conf.add<Value<std::filesystem::path>>("", "ssl.client_cert", "List of client CA certificate files, can be configured multiple times", "");
 
         // Users setting
-        conf.add<Value<bool>>("", "authorization.enabled", "enabled authorization", settings.auth.enabled, &settings.auth.enabled);
+        auto auth_enabled_option = conf.add<Value<string>>("", "authorization.enabled", "enable native authorization (true or false)", "false");
         auto roles_value = conf.add<Value<string>>("", "authorization.role", "<Role name>:<permissions>");
-        auto users_value = conf.add<Value<string>>("", "authorization.user", "<User nane>:<password>:<role>");
+        auto users_value = conf.add<Value<string>>("", "authorization.user", "<User name>:<password verifier>:<role>");
+        auto stream_clients_value = conf.add<Value<string>>("", "authorization.stream_client", "<User name>:<Snapclient ID>");
 
         // HTTP RPC settings
         conf.add<Value<bool>>("", "http.enabled", "enable HTTP Json RPC (HTTP POST and websockets)", settings.http.enabled, &settings.http.enabled);
@@ -204,7 +208,7 @@ int main(int argc, char* argv[])
 
         if (helpSwitch->is_set())
         {
-            cout << op << "\n";
+            cout << op << "\n" << "Create an authorization account with snapserver auth setup --help.\n";
             if (helpSwitch->count() > 1)
                 cout << conf << "\n";
             exit(EXIT_SUCCESS);
@@ -399,10 +403,16 @@ int main(int argc, char* argv[])
             settings.stream.sources.push_back(sourceValue->value(n));
         }
 
-        // TODO: auth
-        settings.auth.enabled = false;
+        const auto auth_enabled = utils::string::tolower_copy(auth_enabled_option->value());
+        if (auth_enabled != "true" && auth_enabled != "1" && auth_enabled != "false" && auth_enabled != "0")
+            throw SnapException("[authorization] enabled must be true or false");
+        settings.auth.enabled = auth_enabled == "true" || auth_enabled == "1";
         if (settings.auth.enabled)
         {
+            if (!settings.http.ssl_enabled || settings.http.enabled || settings.tcp_control.enabled || settings.tcp_stream.enabled)
+                throw SnapException("Authorization requires HTTPS and disabled HTTP, TCP control and TCP streaming listeners");
+            if (settings.ssl.verify_clients && settings.ssl.client_certs.empty())
+                throw SnapException("Authorization with client certificates requires an explicit client CA");
             std::vector<std::string> roles;
             roles.reserve(roles_value->count());
             for (size_t n = 0; n < roles_value->count(); ++n)
@@ -412,12 +422,11 @@ int main(int argc, char* argv[])
             for (size_t n = 0; n < users_value->count(); ++n)
                 users.push_back(users_value->value(n));
 
-            settings.auth.init(roles, users);
-
-            for (const auto& role : settings.auth.roles)
-                LOG(DEBUG, LOG_TAG) << "Role: " << role->role << ", permissions: " << utils::string::container_to_string(role->permissions) << "\n";
-            for (const auto& user : settings.auth.users)
-                LOG(DEBUG, LOG_TAG) << "User: " << user.name << ", pw: " << user.password << ", role: " << user.role_name << "\n";
+            std::vector<std::string> stream_clients;
+            stream_clients.reserve(stream_clients_value->count());
+            for (size_t n = 0; n < stream_clients_value->count(); ++n)
+                stream_clients.push_back(stream_clients_value->value(n));
+            settings.auth.init(roles, users, stream_clients);
         }
 
 #ifdef HAS_DAEMON

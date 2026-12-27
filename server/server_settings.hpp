@@ -79,34 +79,8 @@ struct ServerSettings
         /// c'tor
         Authorization() = default;
 
-        /// Init with @p conf_roles and @p conf_users
-        void init(const std::vector<std::string>& conf_roles, const std::vector<std::string>& conf_users)
-        {
-            roles.clear();
-            users.clear();
-
-            for (const auto& role : conf_roles)
-                roles.emplace_back(std::make_shared<ServerSettings::Authorization::Role>(role));
-
-            auto empty_role = std::make_shared<ServerSettings::Authorization::Role>();
-            for (const auto& conf_user : conf_users)
-            {
-                users.emplace_back(conf_user);
-                ServerSettings::Authorization::User& user = users.back();
-                if (user.role_name.empty())
-                {
-                    user.role = empty_role;
-                }
-                else
-                {
-                    const auto& role_iter = std::find_if(roles.begin(), roles.end(), [&](const auto& role) { return role->role == user.role_name; });
-                    if (role_iter != roles.end())
-                        user.role = *role_iter;
-                }
-                if (user.role == nullptr)
-                    throw SnapException("Role '" + user.role_name + "' for user '" + user.name + "' not found");
-            }
-        }
+        void init(const std::vector<std::string>& conf_roles, const std::vector<std::string>& conf_users,
+                  const std::vector<std::string>& stream_clients = {});
 
         /// Role settings
         struct Role
@@ -136,13 +110,13 @@ struct ServerSettings
             {
                 std::string perm;
                 name = utils::string::split_left(user_password_role, ':', perm);
-                password = utils::string::split_right(perm, ':', role_name);
+                password_hash = utils::string::split_right(perm, ':', role_name);
             }
 
             /// user name
             std::string name;
-            /// password
-            std::string password;
+            std::string password_hash;
+            std::string stream_client_id;
             /// role
             std::string role_name;
             /// role

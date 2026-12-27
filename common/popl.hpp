@@ -335,6 +335,7 @@ public:
     /// Parse an ini file into the added Options
     /// @param ini_filename full path of the ini file
     void parse(const std::string& ini_filename);
+    void parse(std::istream& ini_stream);
 
     /// Parse the command line into the added Options
     /// @param argc command line argument count
@@ -945,7 +946,11 @@ inline void OptionParser::parse(const std::string& ini_filename)
     std::ifstream file(ini_filename.c_str());
     if (file.fail())
         throw std::invalid_argument("cannot open file: '" + ini_filename + "'");
+    parse(file);
+}
 
+inline void OptionParser::parse(std::istream& file)
+{
     auto trim = [](std::string& s)
     {
         s.erase(s.begin(), std::find_if(s.begin(), s.end(), [](int ch) { return !std::isspace(ch); }));

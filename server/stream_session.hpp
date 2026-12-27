@@ -176,6 +176,7 @@ public:
 
     /// Client id of the session
     std::string clientId;
+    bool helloRejected{false}; ///< Accessed by the serial read loop
 
     /// Set the sessions PCM stream
     void setPcmStream(streamreader::PcmStreamPtr pcmStream);

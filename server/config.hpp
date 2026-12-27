@@ -21,14 +21,17 @@
 
 // local headers
 #include "common/json.hpp"
+#include "common/time_defs.hpp"
 #include "common/utils.hpp"
 #include "common/utils/string_utils.hpp"
 
 // standard headers
+#include <cstddef>
+#include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <sys/time.h>
 #include <vector>
 
 
@@ -151,6 +154,7 @@ struct ClientConfig : public JsonConfigItem
     void fromJson(const json& j) override
     {
         name = strutils::trim_copy(jGet<std::string>(j, "name", ""));
+        defaultName = jGet<std::string>(j, "defaultName", "");
         volume.fromJson(j["volume"]);
         latency = jGet<int32_t>(j, "latency", 0);
         instance = jGet<size_t>(j, "instance", 1);
@@ -158,18 +162,34 @@ struct ClientConfig : public JsonConfigItem
 
     json toJson() override
     {
+        return toJson(false);
+    }
+
+    /// Serialize the client settings using the saved or effective name according to @p persist.
+    json toJson(bool persist)
+    {
         json j;
-        j["name"] = strutils::trim_copy(name);
+        j["name"] = persist ? strutils::trim_copy(name) : getName();
+        if (persist && !defaultName.empty())
+            j["defaultName"] = defaultName;
         j["volume"] = volume.toJson();
         j["latency"] = latency;
         j["instance"] = instance;
         return j;
     }
 
-    std::string name;   ///< client name
-    Volume volume;      ///< client volume
-    int32_t latency{0}; ///< additional latency
-    size_t instance{1}; ///< instance id
+    /// @return the display name, preferring the name configured on the server
+    std::string getName() const
+    {
+        auto configuredName = strutils::trim_copy(name);
+        return configuredName.empty() ? defaultName : configuredName;
+    }
+
+    std::string name;        ///< name configured on the server
+    std::string defaultName; ///< name provided by the client
+    Volume volume;           ///< client volume
+    int32_t latency{0};      ///< additional latency
+    size_t instance{1};      ///< instance id
 };
 
 
@@ -263,11 +283,17 @@ struct ClientInfo : public JsonConfigItem
 
     json toJson() override
     {
+        return toJson(false);
+    }
+
+    /// Serialize the client with settings for storage if @p persist is true.
+    json toJson(bool persist)
+    {
         json j;
         j["id"] = id;
         j["host"] = host.toJson();
         j["snapclient"] = snapclient.toJson();
-        j["config"] = config.toJson();
+        j["config"] = config.toJson(persist);
         j["lastSeen"]["sec"] = lastSeen.tv_sec;
         j["lastSeen"]["usec"] = lastSeen.tv_usec;
         j["connected"] = connected;
@@ -315,6 +341,12 @@ struct Group : public JsonConfigItem
 
     json toJson() override
     {
+        return toJson(false);
+    }
+
+    /// Serialize the group with client settings for storage if @p persist is true.
+    json toJson(bool persist)
+    {
         json j;
         j["name"] = strutils::trim_copy(name);
         j["id"] = strutils::trim_copy(id);
@@ -323,7 +355,7 @@ struct Group : public JsonConfigItem
 
         json jClients = json::array();
         for (const auto& client : clients)
-            jClients.push_back(client->toJson());
+            jClients.push_back(client->toJson(persist));
         j["clients"] = jClients;
         return j;
     }
@@ -335,8 +367,9 @@ struct Group : public JsonConfigItem
         {
             if ((*iter)->id == client_id)
             {
+                auto client = *iter;
                 clients.erase(iter);
-                return (*iter);
+                return client;
             }
         }
         return nullptr;
@@ -434,9 +467,18 @@ public:
     std::vector<GroupPtr> getGroups() const;
 
     /// @return groups with client as json
-    json getGroupsJson() const;
+    json getGroupsJson(bool persist = false) const;
     /// @return complete server status, including @p streams
     json getServerStatus(const json& streams) const;
+
+    /// Maximum number of activity events retained.
+    static constexpr std::size_t activity_limit = 1000;
+    /// Record an actual change with its origin and both values.
+    bool recordActivity(const std::string& method, const char* target_type, const std::string& target_id, json before, json after, json actor);
+    /// Read retained activity, oldest first, after the given event ID.
+    json getActivityLog(uint64_t after_id, std::size_t limit) const;
+    /// Save pending activity to disk.
+    void saveActivityLog();
 
     /// Save config to file (json format)
     void save();
@@ -456,7 +498,13 @@ private:
     /// d'tor
     ~Config();
 
+    void loadActivityLog();
+
     mutable std::recursive_mutex mutex_; ///< to protect members
     std::mutex client_mutex_;            ///< returned by "getMutex()", TODO: check this
     std::string filename_;               ///< filename to persist the config
+    std::string activity_filename_;
+    std::deque<json> activity_;
+    uint64_t activity_id_{0};
+    bool activity_dirty_{false};
 };

@@ -25,8 +25,6 @@
 // 3rd party headers
 
 // standard headers
-#include <chrono>
-#include <optional>
 #include <string>
 #include <system_error>
 
@@ -67,13 +65,13 @@ class AuthInfo
 public:
     /// c'tor
     explicit AuthInfo(ServerSettings::Authorization auth_settings);
-    // explicit AuthInfo(std::string authheader);
     /// d'tor
     virtual ~AuthInfo() = default;
 
     /// @return if user is authenticated
     bool isAuthenticated() const;
-    // ErrorCode isValid(const std::string& command) const;
+    void reset();
+    static std::string makePasswordVerifier(const std::string& password);
     /// @return the username
     const std::string& username() const;
 
@@ -81,15 +79,12 @@ public:
     ErrorCode authenticateBasic(const std::string& credentials);
     /// Authenticate with user:password
     ErrorCode authenticatePlain(const std::string& user_password);
-    /// Authenticate with bearer scheme
-    // ErrorCode authenticateBearer(const std::string& token);
-    /// Authenticate with basic or bearer scheme with an auth header
+    /// Authenticate with a Basic authorization header
     ErrorCode authenticate(const std::string& auth);
-    /// Authenticate with scheme ("basic" or "bearer") and auth param
+    /// Authenticate with Basic or Plain credentials
     ErrorCode authenticate(const std::string& scheme, const std::string& param);
 
-    // @return JWS token for @p username and @p password
-    // ErrorOr<std::string> getToken(const std::string& username, const std::string& password) const;
+    bool canStream(const std::string& client_id) const;
     /// @return if the authenticated user has permission to access @p ressource
     bool hasPermission(const std::string& resource) const;
 
@@ -98,14 +93,10 @@ private:
     bool is_authenticated_;
     /// auth user name
     std::string username_;
-    /// optional token expiration
-    std::optional<std::chrono::system_clock::time_point> expires_;
     /// server configuration
     ServerSettings::Authorization auth_settings_;
 
     /// Validate @p username and @p password
     /// @return true if username and password are correct
-    ErrorCode validateUser(const std::string& username, const std::optional<std::string>& password = std::nullopt) const;
-    /// @return if the authentication is expired
-    bool isExpired() const;
+    ErrorCode validateUser(const std::string& username, const std::string& password) const;
 };

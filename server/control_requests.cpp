@@ -63,7 +63,7 @@ bool Request::hasPermission(const AuthInfo& authinfo) const
     if (requiresAuthentication() && !authinfo.isAuthenticated())
         return false;
 
-    return authinfo.hasPermission(method());
+    return !requiresAuthorization() || authinfo.hasPermission(method());
 }
 
 const std::string& Request::method() const
@@ -85,6 +85,11 @@ StreamManager& Request::getStreamManager() const
 const ServerSettings& Request::getSettings() const
 {
     return server_.settings_;
+}
+
+void Request::broadcastNotification(const jsonrpcpp::Notification& notification) const
+{
+    server_.controlServer_->send(notification.to_json().dump());
 }
 
 bool Request::requiresAuthentication() const
@@ -124,6 +129,7 @@ ControlRequestFactory::ControlRequestFactory(const Server& server)
     // Server requests
     add_request(std::make_shared<ServerGetRpcVersionRequest>(server));
     add_request(std::make_shared<ServerGetStatusRequest>(server));
+    add_request(std::make_shared<ServerGetActivityLogRequest>(server));
     add_request(std::make_shared<ServerDeleteClientRequest>(server));
     add_request(std::make_shared<ServerAuthenticateRequest>(server));
     // add_request(std::make_shared<ServerGetTokenRequest>(server));
@@ -302,12 +308,18 @@ void ClientSetNameRequest::execute(const jsonrpcpp::request_ptr& request, AuthIn
     std::ignore = authinfo;
     auto client_info = getClient(request);
     client_info->config.name = request->params().get<std::string>("name");
+    auto name = client_info->config.getName();
     Json result;
-    result["name"] = client_info->config.name;
+    result["name"] = name;
 
     auto response = std::make_shared<jsonrpcpp::Response>(*request, result);
-    auto notification =
-        std::make_shared<jsonrpcpp::Notification>("Client.OnNameChanged", jsonrpcpp::Parameter("id", client_info->id, "name", client_info->config.name));
+    auto notification = std::make_shared<jsonrpcpp::Notification>("Client.OnNameChanged", jsonrpcpp::Parameter("id", client_info->id, "name", name));
+    if (name != client_info->config.name)
+    {
+        // Snapweb already displays the submitted value locally. Echo the effective name when it differs.
+        broadcastNotification(*notification);
+        notification.reset();
+    }
     on_response(std::move(response), std::move(notification));
     updateClient(request);
 }
@@ -904,7 +916,7 @@ void ServerGetRpcVersionRequest::execute(const jsonrpcpp::request_ptr& request, 
     // <major>: backwards incompatible change
     result["major"] = 23;
     // <minor>: feature addition to the API
-    result["minor"] = 0;
+    result["minor"] = 1;
     // <patch>: bugfix release
     result["patch"] = 0;
     auto response = std::make_shared<jsonrpcpp::Response>(*request, result);
@@ -916,6 +928,44 @@ Request::Description ServerGetRpcVersionRequest::description() const
     return {"Get the RPC version"};
 }
 
+
+ServerGetActivityLogRequest::ServerGetActivityLogRequest(const Server& server) : Request(server, "Server.GetActivityLog")
+{
+}
+
+void ServerGetActivityLogRequest::execute(const jsonrpcpp::request_ptr& request, AuthInfo& authinfo, const OnResponse& on_response)
+{
+    std::ignore = authinfo;
+    const auto& params = request->params();
+    if (params.is_array())
+        throw jsonrpcpp::InvalidParamsException("Expected named activity parameters", request->id());
+
+    auto read_number = [&](const char* key, uint64_t fallback) -> uint64_t
+    {
+        if (!params.has(key))
+            return fallback;
+        const auto value = params.get(key);
+        if (!value.is_number_integer() || (!value.is_number_unsigned() && value.get<int64_t>() < 0))
+            throw jsonrpcpp::InvalidParamsException(std::string(key) + " must be a non-negative integer", request->id());
+        return value.get<uint64_t>();
+    };
+
+    const auto after_id = read_number("after_id", 0);
+    const auto limit = read_number("limit", 100);
+    if (limit == 0 || limit > Config::activity_limit)
+        throw jsonrpcpp::InvalidParamsException("limit must be between 1 and " + std::to_string(Config::activity_limit), request->id());
+
+    auto response = std::make_shared<jsonrpcpp::Response>(*request, Config::instance().getActivityLog(after_id, limit));
+    on_response(std::move(response), nullptr);
+}
+
+Request::Description ServerGetActivityLogRequest::description() const
+{
+    return {"Get recent changes and their origins",
+            {{"after_id", Description::Type::number, "optional exclusive event ID cursor"},
+             {"limit", Description::Type::number, "optional maximum number of events, defaults to 100"}},
+            {Description::Type::object, "Activity events and pagination information"}};
+}
 
 
 ServerGetStatusRequest::ServerGetStatusRequest(const Server& server) : Request(server, "Server.GetStatus")
@@ -940,7 +990,6 @@ Request::Description ServerGetStatusRequest::description() const
 {
     return {"Get server status"};
 }
-
 
 
 ServerDeleteClientRequest::ServerDeleteClientRequest(const Server& server) : Request(server, "Server.DeleteClient")
@@ -986,21 +1035,17 @@ ServerAuthenticateRequest::ServerAuthenticateRequest(const Server& server) : Req
 
 void ServerAuthenticateRequest::execute(const jsonrpcpp::request_ptr& request, AuthInfo& authinfo, const OnResponse& on_response)
 {
-    // clang-format off
-    // Request:      {"id":8,"jsonrpc":"2.0","method":"Server.Authenticate","params":{"scheme":"Basic","param":"YmFkYWl4OnNlY3JldA=="}}
-    // Response:     {"id":8,"jsonrpc":"2.0","result":"ok"}
-    // Request:      {"id":8,"jsonrpc":"2.0","method":"Server.Authenticate","params":{"scheme":"Bearer","param":"eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJleHAiOjE3MTg1NjQ1MTYsImlhdCI6MTcxODUyODUxNiwic3ViIjoiQmFkYWl4In0.gHrMVp7jTAg8aCSg3cttcfIxswqmOPuqVNOb5p79Cn0NmAqRmLXtDLX4QjOoOqqb66ezBBeikpNjPi_aO18YPoNmX9fPxSwcObTHBupnm5eugEpneMPDASFUSE2hg8rrD_OEoAVxx6hCLln7Z3ILyWDmR6jcmy7z0bp0BiAqOywUrFoVIsnlDZRs3wOaap5oS9J2oaA_gNi_7OuvAhrydn26LDhm0KiIqEcyIholkpRHrDYODkz98h2PkZdZ2U429tTvVhzDBJ1cBq2Zq3cvuMZT6qhwaUc8eYA8fUJ7g65iP4o2OZtUzlfEUqX1TKyuWuSK6CUlsZooNE-MSCT7_w"}}
-    // Response:     {"id":8,"jsonrpc":"2.0","result":"ok"}
-    // Request:      {"id":8,"jsonrpc":"2.0","method":"Server.Authenticate","params":{"scheme":"Plain","param":"<user>:<password>"}}
-    // Response:     {"id":8,"jsonrpc":"2.0","result":"ok"}
-    // clang-format on
+    if (getSettings().auth.enabled)
+    {
+        auto response = std::make_shared<jsonrpcpp::Response>(request->id(), jsonrpcpp::Error("Authenticate during the HTTPS or WSS handshake", 403));
+        on_response(std::move(response), nullptr);
+        return;
+    }
 
     checkParams(request, {"scheme", "param"});
 
     auto scheme = request->params().get<std::string>("scheme");
     auto param = request->params().get<std::string>("param");
-    // TODO: don't log passwords
-    LOG(INFO, LOG_TAG) << "Authorization scheme: " << scheme << ", param: " << param << "\n";
     auto ec = authinfo.authenticate(scheme, param);
 
     std::shared_ptr<jsonrpcpp::Response> response;

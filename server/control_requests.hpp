@@ -164,6 +164,8 @@ protected:
     StreamManager& getStreamManager() const;
     /// @return server settings
     const ServerSettings& getSettings() const;
+    /// Send a control notification to all sessions, including the requester
+    void broadcastNotification(const jsonrpcpp::Notification& notification) const;
 
 private:
     /// the server
@@ -398,6 +400,17 @@ class ServerGetStatusRequest : public Request
 public:
     /// c'tor
     explicit ServerGetStatusRequest(const Server& server);
+    void execute(const jsonrpcpp::request_ptr& request, AuthInfo& authinfo, const OnResponse& on_response) override;
+    Description description() const override;
+};
+
+
+/// "Server.GetActivityLog" request
+class ServerGetActivityLogRequest : public Request
+{
+public:
+    /// c'tor
+    explicit ServerGetActivityLogRequest(const Server& server);
     void execute(const jsonrpcpp::request_ptr& request, AuthInfo& authinfo, const OnResponse& on_response) override;
     Description description() const override;
 };
