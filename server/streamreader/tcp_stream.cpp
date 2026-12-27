@@ -134,7 +134,9 @@ void TcpStream::start_accept()
         {
             configure_socket(socket);
 
-            LOG(NOTICE, LOG_TAG) << "New client connection: " << socket.remote_endpoint().address().to_string() << "\n";
+            boost::system::error_code endpoint_ec;
+            const auto endpoint = socket.remote_endpoint(endpoint_ec);
+            LOG(NOTICE, LOG_TAG) << "New client connection: " << (endpoint_ec ? endpoint_ec.message() : endpoint.address().to_string()) << "\n";
             AsioStream<tcp::socket>::disconnect();
             stream_ = make_unique<tcp::socket>(std::move(socket));
             on_connect();
